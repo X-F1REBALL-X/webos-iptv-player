@@ -31,6 +31,8 @@ def add_prog(cid, start_dt, stop_dt, title, desc=""):
         stop_dt = start_dt + timedelta(minutes=30)
     programmes.append((cid, start_dt, stop_dt, title, desc))
 
+today = datetime.now(TZ).date()
+
 # 1. Charlton Sport 1, 2, 3, 4, 6 (today + 3 days)
 sport_map = [
     (2, "charlton.sport1.il", "YES Sport 1"),
@@ -39,7 +41,6 @@ sport_map = [
     (5, "charlton.sport4.il", "YES Sport 4"),
     (1, "charlton.sport6.il", "YES Sport 6"),
 ]
-today = datetime.now(TZ).date()
 for ch_num, cid, cname in sport_map:
     add_channel(cid, cname)
     day_items = []
@@ -102,53 +103,65 @@ for slug, cid, cname in kan_map:
     except Exception:
         continue
 
-# 3. 103FM daily schedule from /programs/
-add_channel("radio.103fm.il", "103FM")
-try:
-    h103 = fetch("https://103fm.maariv.co.il/programs/")
-    cards = re.findall(
-        r'class="program_speaker_name"[^>]*>(.*?)</div>.*?<div class="program_all_link">.*?<div[^>]*>([^<]*\d{2}:\d{2}[^<]*)</div>',
-        h103,
-        re.S,
-    )
-    slots_weekday = []
-    slots_fri = []
-    slots_sat = []
-    for spk, info in cards:
-        spk = html.unescape(re.sub(r"<[^>]+>", "", spk)).strip()
-        info = html.unescape(info).strip()
-        tm = re.search(r"(\d{2}):(\d{2})", info)
-        if not tm:
-            continue
-        hh, mm = int(tm.group(1)), int(tm.group(2))
-        prog_name = info.split("|")[0].strip()
-        title = f"{prog_name} - {spk}" if prog_name and prog_name != spk else (spk or prog_name)
-        if "שבת" in info:
-            slots_sat.append((hh, mm, title))
-        elif "שישי" in info:
-            slots_fri.append((hh, mm, title))
-        else:
-            slots_weekday.append((hh, mm, title))
-            if "כל יום" in info:
-                slots_fri.append((hh, mm, title))
-                slots_sat.append((hh, mm, title))
-    for d_off in range(4):
-        d = today + timedelta(days=d_off)
-        wd = d.weekday()  # Mon=0 .. Fri=4, Sat=5, Sun=6
-        slots = slots_fri if wd == 4 else (slots_sat if wd == 5 else slots_weekday)
-        slots = sorted(set(slots))
-        for i, (hh, mm, title) in enumerate(slots):
-            st = datetime(d.year, d.month, d.day, hh, mm, tzinfo=TZ)
-            if i + 1 < len(slots):
-                nh, nm, _ = slots[i + 1]
-                en = datetime(d.year, d.month, d.day, nh, nm, tzinfo=TZ)
+# 3. Maariv radio stations (103FM, 104.5FM)
+def parse_maariv_radio(url, cid, cname):
+    add_channel(cid, cname)
+    try:
+        h = fetch(url)
+        cards = re.findall(
+            r'class="program_speaker_name"[^>]*>(.*?)</div>.*?<div class="program_all_link">.*?<div[^>]*>([^<]*\d{2}:\d{2}[^<]*)</div>',
+            h,
+            re.S,
+        )
+        slots_weekday, slots_fri, slots_sat = {}, {}, {}
+        for spk, info in cards:
+            spk = html.unescape(re.sub(r"<[^>]+>", "", spk)).strip()
+            info = html.unescape(info).strip()
+            tm = re.search(r"(\d{2}):(\d{2})", info)
+            if not tm:
+                continue
+            key = (int(tm.group(1)), int(tm.group(2)))
+            prog_name = info.split("|")[0].strip()
+            title = f"{prog_name} - {spk}" if prog_name and prog_name != spk else (spk or prog_name)
+            if "שבת" in info:
+                slots_sat.setdefault(key, title)
+            elif "שישי" in info:
+                slots_fri.setdefault(key, title)
             else:
-                en = datetime(d.year, d.month, d.day, 23, 59, tzinfo=TZ)
-            add_prog("radio.103fm.il", st, en, title, "רדיו 103FM")
-except Exception:
-    pass
+                slots_weekday.setdefault(key, title)
+                if "כל יום" in info:
+                    slots_fri.setdefault(key, title)
+                    slots_sat.setdefault(key, title)
+        for d_off in range(4):
+            d = today + timedelta(days=d_off)
+            wd = d.weekday()
+            smap = slots_fri if wd == 4 else (slots_sat if wd == 5 else slots_weekday)
+            slots = sorted(smap.items())
+            if not slots:
+                continue
+            first_h, first_m = slots[0][0]
+            if (first_h, first_m) > (0, 0):
+                add_prog(
+                    cid,
+                    datetime(d.year, d.month, d.day, 0, 0, tzinfo=TZ),
+                    datetime(d.year, d.month, d.day, first_h, first_m, tzinfo=TZ),
+                    f"שידור לילה {cname}",
+                    cname,
+                )
+            for i, ((hh, mm), title) in enumerate(slots):
+                st = datetime(d.year, d.month, d.day, hh, mm, tzinfo=TZ)
+                if i + 1 < len(slots):
+                    nh, nm = slots[i + 1][0]
+                    en = datetime(d.year, d.month, d.day, nh, nm, tzinfo=TZ)
+                else:
+                    en = datetime(d.year, d.month, d.day, 23, 59, tzinfo=TZ)
+                add_prog(cid, st, en, title, cname)
+    except Exception:
+        pass
 
-# Write XMLTV
+parse_maariv_radio("https://103fm.maariv.co.il/programs/", "radio.103fm.il", "103FM")
+parse_maariv_radio("https://1045fm.maariv.co.il/programs/", "radio.1045fm.il", "104.5FM")
+
 lines = ['<?xml version="1.0" encoding="UTF-8"?>', '<tv generator-info-name="il-custom-epg">']
 for cid, cname in channels:
     lines.append(f'  <channel id="{esc(cid)}"><display-name lang="he">{esc(cname)}</display-name></channel>')
@@ -161,16 +174,13 @@ for cid, st, en, title, desc in programmes:
 lines.append('</tv>')
 xml_bytes = "\n".join(lines).encode("utf-8")
 
-out_xml = "epg.xml"
-out_gz = "epg.xml.gz"
-open(out_xml, "wb").write(xml_bytes)
-with gzip.open(out_gz, "wb") as f:
+open("/workspace/il-epg-feed/epg.xml", "wb").write(xml_bytes)
+with gzip.open("/workspace/il-epg-feed/epg.xml.gz", "wb") as f:
     f.write(xml_bytes)
 
-# Report counts
 by_ch = {}
 for cid, *_ in programmes:
     by_ch[cid] = by_ch.get(cid, 0) + 1
-print(f"Wrote {len(channels)} channels, {len(programmes)} programmes ({len(xml_bytes)//1024}KB xml, {len(open(out_gz,'rb').read())//1024}KB gz)")
+print(f"Wrote {len(channels)} channels, {len(programmes)} programmes ({len(open('/workspace/il-epg-feed/epg.xml.gz','rb').read())//1024}KB gz)")
 for cid, cname in channels:
     print(f"  {cid:22s} ({cname}): {by_ch.get(cid,0)} progs")
